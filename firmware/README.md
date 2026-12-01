@@ -10,11 +10,12 @@
    - `ArduinoJson` version 7
    - `DHT sensor library` by Adafruit
    - `Adafruit Unified Sensor`
-3. In Firebase Authentication, create a dedicated Email/Password account for the ESP32. The Realtime Database rules in this project require an authenticated user. Put that account's credentials, your Wi-Fi name/password, and the Firebase Web API key in the credential section of the sketch.
+3. In Firebase Authentication, create a dedicated Email/Password account for the ESP32. Copy `credentials.example.h` to `credentials.h` and put that account's credentials, your Wi-Fi name/password, the Firebase Web API key, and the exact database URL in that local file. `credentials.h` is ignored by Git.
 4. Check the GPIO assignments and relay polarity at the top of the sketch against your actual wiring.
-5. Upload and open Serial Monitor at `115200` baud.
+5. Replace `REPLACE_WITH_DEVICE_AUTH_UID` in `database.rules.json` with the device account's Firebase Authentication UID, then deploy the rules.
+6. Upload and open Serial Monitor at `115200` baud.
 
-Firebase's current Arduino client is [FirebaseClient](https://github.com/mobizt/FirebaseClient); its examples show the user authentication and Realtime Database setup used here. The project's configured database URL is `https://gasgaurd-e6009-default-rtdb.firebaseio.com`.
+Firebase's current Arduino client is [FirebaseClient](https://github.com/mobizt/FirebaseClient); its examples show the user authentication and Realtime Database setup used here. Configure the new project's database URL in the local credentials file.
 
 ## Default example GPIO map
 

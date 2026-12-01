@@ -1,11 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useState, ReactNode } from 'react';
 import {
-  createUserWithEmailAndPassword,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth';
-import { auth } from '../firebase/firebase';
+import { get, ref } from 'firebase/database';
+import { auth, realtimeDb } from '../firebase/firebase';
 
 export interface UserProfile {
   email: string;
@@ -19,7 +19,6 @@ export interface AuthContextType {
   loading: boolean;
   error: string | null;
   login: (email: string, pass: string) => Promise<boolean>;
-  register: (email: string, pass: string) => Promise<boolean>;
   logout: () => Promise<void>;
   clearError: () => void;
 }
@@ -33,10 +32,6 @@ function authErrorMessage(error: unknown): string {
     case 'auth/wrong-password':
     case 'auth/user-not-found':
       return 'The email or password is incorrect.';
-    case 'auth/email-already-in-use':
-      return 'An account already exists for this email.';
-    case 'auth/weak-password':
-      return 'Choose a password with at least 6 characters.';
     case 'auth/invalid-email':
       return 'Enter a valid email address.';
     case 'auth/operation-not-allowed':
@@ -53,13 +48,67 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => onAuthStateChanged(auth, (firebaseUser) => {
-    setOperatorEmail(firebaseUser?.email ?? null);
-    setLoading(false);
-  }, () => {
-    setOperatorEmail(null);
-    setLoading(false);
-  }), []);
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      setLoading(true);
+      const verifyOperatorAccess = async () => {
+        if (!firebaseUser) {
+          if (active) {
+            setOperatorEmail(null);
+            setLoading(false);
+          }
+          return;
+        }
+
+        try {
+          const operatorAccess = await get(
+            ref(realtimeDb, `access/operators/${firebaseUser.uid}`)
+          );
+          if (operatorAccess.val() !== true) {
+            if (active) {
+              setOperatorEmail(null);
+              setError('This account is not approved for operator access. Contact your administrator.');
+            }
+            await signOut(auth);
+            return;
+          }
+
+          if (active) {
+            setOperatorEmail(firebaseUser.email ?? null);
+            setError(null);
+          }
+        } catch (verificationError) {
+          if (active) {
+            setOperatorEmail(null);
+            setError(`Could not verify operator access: ${authErrorMessage(verificationError)}`);
+          }
+          try {
+            await signOut(auth);
+          } catch (signOutError) {
+            if (active) {
+              setError(
+                `Could not verify operator access or sign out: ${authErrorMessage(signOutError)}`
+              );
+            }
+          }
+        } finally {
+          if (active) setLoading(false);
+        }
+      };
+
+      void verifyOperatorAccess();
+    }, (authError) => {
+      setOperatorEmail(null);
+      setError(authErrorMessage(authError));
+      setLoading(false);
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
 
   const user: UserProfile | null = operatorEmail
     ? {
@@ -77,23 +126,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return true;
     } catch (authError) {
       setError(authErrorMessage(authError));
-      return false;
-    } finally {
       setLoading(false);
-    }
-  }, []);
-
-  const register = useCallback(async (email: string, pass: string): Promise<boolean> => {
-    setError(null);
-    setLoading(true);
-    try {
-      await createUserWithEmailAndPassword(auth, email.trim(), pass);
-      return true;
-    } catch (authError) {
-      setError(authErrorMessage(authError));
       return false;
-    } finally {
-      setLoading(false);
     }
   }, []);
 
@@ -111,7 +145,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const clearError = useCallback(() => setError(null), []);
 
   return (
-    <AuthContext.Provider value={{ user, operatorEmail, loading, error, login, register, logout, clearError }}>
+    <AuthContext.Provider value={{ user, operatorEmail, loading, error, login, logout, clearError }}>
       {children}
     </AuthContext.Provider>
   );

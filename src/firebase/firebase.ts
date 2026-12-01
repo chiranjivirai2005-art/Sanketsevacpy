@@ -2,11 +2,6 @@ import { getApps, initializeApp } from 'firebase/app';
 import { getAnalytics, isSupported } from 'firebase/analytics';
 import { getAuth } from 'firebase/auth';
 import {
-  doc,
-  getDocFromServer,
-  getFirestore,
-} from 'firebase/firestore';
-import {
   get,
   getDatabase,
   onValue,
@@ -19,16 +14,25 @@ import type { SafetyData } from '../types/device';
 // These are Firebase's public web-app settings. Access is controlled by Firebase
 // Authentication and database security rules, never by keeping this API key secret.
 export const firebaseConfig = {
-  apiKey: 'AIzaSyC46juSVpwoSaNgf_LOwt_zlUxfT2pmdFk',
-  authDomain: 'gasgaurd-e6009.firebaseapp.com',
-  projectId: 'gasgaurd-e6009',
-  storageBucket: 'gasgaurd-e6009.firebasestorage.app',
-  messagingSenderId: '44500050866',
-  appId: '1:44500050866:web:43197f2ee402e288347aab',
-  measurementId: 'G-QHMV7GKKDH',
-  // Firebase's default Realtime Database URL for this project.
-  databaseURL: 'https://gasgaurd-e6009-default-rtdb.firebaseio.com',
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+  databaseURL: import.meta.env.VITE_FIREBASE_DATABASE_URL,
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || undefined,
 };
+
+const missingFirebaseConfig = Object.entries(firebaseConfig)
+  .filter(([key, value]) => key !== 'measurementId' && !value)
+  .map(([key]) => key);
+
+if (missingFirebaseConfig.length > 0) {
+  throw new Error(
+    `Missing Firebase configuration: ${missingFirebaseConfig.join(', ')}. ` +
+    'Copy .env.example to .env.local and enter the values from Firebase Console.'
+  );
+}
 
 export const RTDB_BASE_URL = firebaseConfig.databaseURL;
 export const RTDB_DEVICE_ID = 'gasguard-001';
@@ -36,14 +40,12 @@ export const userFirebaseConfig = firebaseConfig;
 export const app = getApps().find((candidate) => candidate.name === '[DEFAULT]')
   ?? initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const firestoreDb = getFirestore(app);
 export const realtimeDb = getDatabase(app, firebaseConfig.databaseURL);
 export const userApp = app;
 export const userRtdb = realtimeDb;
-export const userFirestore = firestoreDb;
 
 export let analytics: ReturnType<typeof getAnalytics> | null = null;
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && firebaseConfig.measurementId) {
   isSupported()
     .then((supported) => {
       if (supported) analytics = getAnalytics(app);
@@ -82,17 +84,9 @@ export interface FirebaseTelemetryPayload {
 
 export interface FirebaseDiagnosticResult {
   userRtdbReachable: boolean;
-  userRtdbWritable: boolean;
   userRtdbError?: string;
   userProjectId: string;
   userRtdbUrl: string;
-  userFirestoreReachable: boolean;
-  userFirestoreWritable: boolean;
-  userFirestoreError?: string;
-  provisionedConnected: boolean;
-  provisionedDatabaseId: string;
-  provisionedProjectId: string;
-  provisionedError?: string;
   authAuthenticated: boolean;
   authEmail?: string;
   testedAt: number;
@@ -103,18 +97,12 @@ function getErrorMessage(error: unknown): string {
   return String(error);
 }
 
-/** Check whether the current signed-in session can reach each configured database. */
+/** Check whether the current signed-in session can read the device actuator state. */
 export async function testFirebaseDiagnostics(): Promise<FirebaseDiagnosticResult> {
   const result: FirebaseDiagnosticResult = {
     userRtdbReachable: false,
-    userRtdbWritable: false,
     userProjectId: firebaseConfig.projectId,
     userRtdbUrl: RTDB_BASE_URL,
-    userFirestoreReachable: false,
-    userFirestoreWritable: false,
-    provisionedConnected: false,
-    provisionedDatabaseId: '(default)',
-    provisionedProjectId: firebaseConfig.projectId,
     authAuthenticated: !!auth.currentUser,
     authEmail: auth.currentUser?.email || undefined,
     testedAt: Date.now(),
@@ -127,15 +115,6 @@ export async function testFirebaseDiagnostics(): Promise<FirebaseDiagnosticResul
     result.userRtdbError = getErrorMessage(error);
   }
 
-  try {
-    await getDocFromServer(doc(firestoreDb, 'actuators', 'current'));
-    result.userFirestoreReachable = true;
-    result.provisionedConnected = true;
-  } catch (error) {
-    result.userFirestoreError = getErrorMessage(error);
-    result.provisionedError = result.userFirestoreError;
-  }
-
   return result;
 }
 
@@ -143,7 +122,7 @@ export async function testFirebaseDiagnostics(): Promise<FirebaseDiagnosticResul
 export async function updateActuatorsInFirebase(
   actuators: Partial<FirebaseActuatorPayload>,
   changedBy = auth.currentUser?.email || 'SanketSeva Web Console'
-): Promise<{ success: boolean; error?: string; provisionedOk?: boolean; userOk?: boolean }> {
+): Promise<{ success: boolean; error?: string; userOk?: boolean }> {
   const timestamp = Date.now();
   const commandId = `cmd-${timestamp.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const writes: Record<string, unknown> = {};
@@ -166,8 +145,7 @@ export async function updateActuatorsInFirebase(
   writes[`devices/${RTDB_DEVICE_ID}/actuators/lastChangedBy`] = changedBy;
 
   try {
-    // Use the existing ESP32 schema and one RTDB multi-location write. This
-    // avoids waiting on a separate Firestore request before releasing controls.
+    // Keep actuator state and command metadata in one Realtime Database write.
     await update(ref(realtimeDb), writes);
     return { success: true, userOk: true };
   } catch (error) {

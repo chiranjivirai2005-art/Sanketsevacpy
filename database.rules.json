@@ -1,6 +1,31 @@
 {
   "rules": {
-    ".read": "auth != null",
-    ".write": "auth != null"
+    "access": {
+      "operators": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid && data.val() === true"
+        }
+      }
+    },
+    "devices": {
+      "$deviceId": {
+        "sensors": {
+          ".read": "auth != null && (root.child('access/operators').child(auth.uid).val() === true || (auth.uid === 'REPLACE_WITH_DEVICE_AUTH_UID' && $deviceId === 'gasguard-001'))",
+          ".write": "auth != null && auth.uid === 'REPLACE_WITH_DEVICE_AUTH_UID' && $deviceId === 'gasguard-001'"
+        },
+        "actuators": {
+          ".read": "auth != null && (root.child('access/operators').child(auth.uid).val() === true || (auth.uid === 'REPLACE_WITH_DEVICE_AUTH_UID' && $deviceId === 'gasguard-001'))",
+          ".write": "auth != null && (root.child('access/operators').child(auth.uid).val() === true || (auth.uid === 'REPLACE_WITH_DEVICE_AUTH_UID' && $deviceId === 'gasguard-001'))"
+        },
+        "commands": {
+          ".read": "auth != null && (root.child('access/operators').child(auth.uid).val() === true || (auth.uid === 'REPLACE_WITH_DEVICE_AUTH_UID' && $deviceId === 'gasguard-001'))",
+          ".write": "auth != null && root.child('access/operators').child(auth.uid).val() === true"
+        },
+        "safety": {
+          ".read": "auth != null && (root.child('access/operators').child(auth.uid).val() === true || (auth.uid === 'REPLACE_WITH_DEVICE_AUTH_UID' && $deviceId === 'gasguard-001'))",
+          ".write": "auth != null && root.child('access/operators').child(auth.uid).val() === true"
+        }
+      }
+    }
   }
 }

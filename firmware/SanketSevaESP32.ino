@@ -23,20 +23,13 @@
 #include <ArduinoJson.h>
 #include <DHT.h>
 #include <time.h>
+#include "credentials.h"
 
 // -----------------------------------------------------------------------------
 // 1) Credentials and database
 // -----------------------------------------------------------------------------
-static const char WIFI_SSID[] = "Ayu";
-static const char WIFI_PASSWORD[] = "123456780";
-
-// Use a dedicated Firebase Authentication user for the device.
-// Do not put an account owner's password or a service-account private key here.
-static const char FIREBASE_API_KEY[] = "AIzaSyC46juSVpwoSaNgf_LOwt_zlUxfT2pmdFk";
-static const char FIREBASE_DEVICE_EMAIL[] = "ayu@gmail.com";
-static const char FIREBASE_DEVICE_PASSWORD[] = "123456";
-static const char FIREBASE_DATABASE_URL[] =
-  "https://gasgaurd-e6009-default-rtdb.firebaseio.com";
+// Use a dedicated Firebase Authentication user for the device. Keep credentials
+// in the ignored local credentials.h file, not in this tracked sketch.
 static const char DEVICE_ID[] = "gasguard-001";
 
 // -----------------------------------------------------------------------------

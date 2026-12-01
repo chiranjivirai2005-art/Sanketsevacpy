@@ -11,13 +11,12 @@ interface LoginProps {
 }
 
 export const Login: React.FC<LoginProps> = ({ onLoginSuccess, onNavigateLegal }) => {
-  const { login, register, error, loading, clearError } = useAuth();
+  const { login, error, loading, clearError } = useAuth();
   const { t } = useLanguage();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [validationMsg, setValidationMsg] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -34,21 +33,9 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess, onNavigateLegal })
       setValidationMsg(t.pleaseEnterPassword);
       return;
     }
-    if (password.length < 6) {
-      setValidationMsg(t.passwordTooShort);
-      return;
-    }
-
-    if (mode === 'signup') {
-      const ok = await register(trimmedEmail, password);
-      if (ok) {
-        onLoginSuccess();
-      }
-    } else {
-      const ok = await login(trimmedEmail, password);
-      if (ok) {
-        onLoginSuccess();
-      }
+    const ok = await login(trimmedEmail, password);
+    if (ok) {
+      onLoginSuccess();
     }
   };
 
@@ -86,48 +73,12 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess, onNavigateLegal })
 
         {/* Login Card */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm">
-          {/* Mode Switcher: Sign In vs Sign Up */}
-          <div className="flex items-center p-1 bg-slate-100 dark:bg-slate-800/80 rounded-xl mb-6 text-xs font-bold">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('signin');
-                clearError();
-                setValidationMsg(null);
-              }}
-              className={`flex-1 py-2 rounded-lg transition-all text-center cursor-pointer ${
-                mode === 'signin'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs font-extrabold'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {t.signIn}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('signup');
-                clearError();
-                setValidationMsg(null);
-              }}
-              className={`flex-1 py-2 rounded-lg transition-all text-center cursor-pointer ${
-                mode === 'signup'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs font-extrabold'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {t.createAccount}
-            </button>
-          </div>
-
           <div className="mb-5">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              {mode === 'signin' ? t.operatorSignIn : t.registerOperator}
+              {t.operatorSignIn}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {mode === 'signin'
-                ? t.authSignInHelp
-                : t.authRegisterHelp}
+              {t.authSignInHelp}
             </p>
           </div>
 
@@ -170,16 +121,14 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess, onNavigateLegal })
                 <label htmlFor="password-input" className="block text-xs font-bold text-slate-700 dark:text-slate-300">
                   {t.password}
                 </label>
-                {mode === 'signin' && (
-                  <span className="text-[11px] text-slate-400 dark:text-slate-500">{t.minPassword}</span>
-                )}
+                <span className="text-[11px] text-slate-400 dark:text-slate-500">{t.minPassword}</span>
               </div>
               <div className="relative">
                 <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3 pointer-events-none" />
                 <input
                   id="password-input"
                   type={showPassword ? 'text' : 'password'}
-                  autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => {
                     setPassword(e.target.value);
@@ -210,7 +159,7 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess, onNavigateLegal })
                 <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
               ) : (
                 <>
-                  <span>{mode === 'signin' ? t.signIn : t.createAccount}</span>
+                  <span>{t.signIn}</span>
                   <ArrowRight className="w-4 h-4" />
                 </>
               )}
