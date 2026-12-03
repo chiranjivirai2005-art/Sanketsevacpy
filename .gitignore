@@ -7,3 +7,4 @@ coverage/
 .env*
 !.env.example
 firmware/credentials.h
+firmware/SanketSevaESP32/credentials.h

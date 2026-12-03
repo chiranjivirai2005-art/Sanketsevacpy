@@ -6,7 +6,8 @@
  *   devices/gasguard-001/actuators/{valve,powerCut,fan,buzzer,extinguisher}
  *
  * IMPORTANT:
- * - Fill in Wi-Fi and a dedicated Firebase Email/Password device account below.
+ * - Copy credentials.example.h to credentials.h beside this sketch and set
+ *   the Wi-Fi and dedicated Firebase device account values there.
  * - Confirm every GPIO and relay polarity against your actual board/module.
  * - MQ analog output must never exceed the ESP32 ADC input limit (3.3 V).
  * - Do not connect ESP32 pins directly to mains voltage, a gas valve, or a pump.
@@ -29,7 +30,7 @@
 // 1) Credentials and database
 // -----------------------------------------------------------------------------
 // Use a dedicated Firebase Authentication user for the device. Keep credentials
-// in the ignored local credentials.h file, not in this tracked sketch.
+// in the ignored local credentials.h file, not in this sketch.
 static const char DEVICE_ID[] = "gasguard-001";
 
 // -----------------------------------------------------------------------------
@@ -39,7 +40,7 @@ static constexpr uint8_t PIN_MQ6_GAS_ADC = 34;       // ADC1 input
 static constexpr uint8_t PIN_MQ2_SMOKE_ADC = 35;     // ADC1 input
 static constexpr uint8_t PIN_FLAME_DIGITAL = 27;
 static constexpr uint8_t PIN_DHT_DATA = 4;
-static constexpr uint8_t DHT_MODEL = DHT22;
+static constexpr uint8_t DHT_MODEL = DHT11;
 
 static constexpr uint8_t PIN_RELAY_VALVE = 16;
 static constexpr uint8_t PIN_RELAY_POWER_CUT = 17;
@@ -54,9 +55,13 @@ static constexpr bool SENSOR_MQ2_ENABLED = true;
 static constexpr bool SENSOR_FLAME_ENABLED = true;
 // DHT22 temperature/humidity are enabled automatically only after valid reads.
 
-// Many relay boards are active-low. Change to false only after checking yours.
-static constexpr bool RELAY_ACTIVE_LOW = true;
-// Many flame detector modules assert LOW when flame is detected.
+// Relay polarity for this installation.
+static constexpr bool RELAY_VALVE_ACTIVE_LOW = true;
+static constexpr bool RELAY_LIGHT_ACTIVE_LOW = false;
+static constexpr bool RELAY_EXHAUST_ACTIVE_LOW = false;
+static constexpr bool RELAY_BUZZER_ACTIVE_LOW = true;
+static constexpr bool RELAY_EXTINGUISHER_ACTIVE_LOW = true;
+// The flame detector asserts LOW when flame is detected.
 static constexpr bool FLAME_ACTIVE_LOW = true;
 
 // -----------------------------------------------------------------------------
@@ -94,7 +99,7 @@ DHT dht(PIN_DHT_DATA, DHT_MODEL);
 
 struct ActuatorStates {
   bool valveOpen = false;       // false means CLOSED
-  bool powerOn = false;         // false means mains power OFF
+  bool powerOn = false;         // Existing powerCut command controls the GPIO17 light relay
   bool fanOn = false;
   bool buzzerOn = false;
   bool extinguisherOn = false;
@@ -125,6 +130,9 @@ uint32_t lastFirebaseAttemptMs = 0;
 uint32_t lastGoodDhtMs = 0;
 bool telemetryHasValidDht = false;
 bool wasWiFiConnected = false;
+bool wasFirebaseReady = false;
+bool waitingForNtpLogged = false;
+bool ntpSyncLogged = false;
 float currentTemperatureC = NAN;
 float currentHumidity = NAN;
 int currentGasAdc = 0;
@@ -145,36 +153,46 @@ void logFirebaseError(const char *operation) {
   if (code != 0) {
     Serial.printf("Firebase %s failed (%d): %s\n", operation, code,
       firebase_client.lastError().message().c_str());
+  } else {
+    Serial.printf("Firebase %s failed; client returned no error details.\n", operation);
   }
 }
 
-void setRelay(uint8_t pin, bool enabled) {
-  const uint8_t onLevel = RELAY_ACTIVE_LOW ? LOW : HIGH;
-  const uint8_t offLevel = RELAY_ACTIVE_LOW ? HIGH : LOW;
+void setRelay(uint8_t pin, bool enabled, bool activeLow) {
+  const uint8_t onLevel = activeLow ? LOW : HIGH;
+  const uint8_t offLevel = activeLow ? HIGH : LOW;
   digitalWrite(pin, enabled ? onLevel : offLevel);
 }
 
 void writeActuatorsToPins() {
-  setRelay(PIN_RELAY_VALVE, actuators.valveOpen);
-  setRelay(PIN_RELAY_POWER_CUT, actuators.powerOn);
-  setRelay(PIN_RELAY_FAN, actuators.fanOn);
-  setRelay(PIN_RELAY_BUZZER, actuators.buzzerOn);
-  setRelay(PIN_RELAY_EXTINGUISHER, actuators.extinguisherOn);
+  setRelay(PIN_RELAY_VALVE, actuators.valveOpen, RELAY_VALVE_ACTIVE_LOW);
+  setRelay(PIN_RELAY_POWER_CUT, actuators.powerOn, RELAY_LIGHT_ACTIVE_LOW);
+  setRelay(PIN_RELAY_FAN, actuators.fanOn, RELAY_EXHAUST_ACTIVE_LOW);
+  setRelay(PIN_RELAY_BUZZER, actuators.buzzerOn, RELAY_BUZZER_ACTIVE_LOW);
+  setRelay(PIN_RELAY_EXTINGUISHER, actuators.extinguisherOn, RELAY_EXTINGUISHER_ACTIVE_LOW);
 }
 
 void initializeSafeOutputs() {
   // Set safe electrical levels before switching relay GPIOs to output mode.
-  const uint8_t offLevel = RELAY_ACTIVE_LOW ? HIGH : LOW;
-  const uint8_t relayPins[] = {
-    PIN_RELAY_VALVE, PIN_RELAY_POWER_CUT, PIN_RELAY_FAN,
-    PIN_RELAY_BUZZER, PIN_RELAY_EXTINGUISHER
+  struct RelayOutput {
+    uint8_t pin;
+    bool activeLow;
   };
-  for (uint8_t pin : relayPins) {
+  const RelayOutput relays[] = {
+    {PIN_RELAY_VALVE, RELAY_VALVE_ACTIVE_LOW},
+    {PIN_RELAY_POWER_CUT, RELAY_LIGHT_ACTIVE_LOW},
+    {PIN_RELAY_FAN, RELAY_EXHAUST_ACTIVE_LOW},
+    {PIN_RELAY_BUZZER, RELAY_BUZZER_ACTIVE_LOW},
+    {PIN_RELAY_EXTINGUISHER, RELAY_EXTINGUISHER_ACTIVE_LOW}
+  };
+  for (const RelayOutput &relay : relays) {
+    const uint8_t offLevel = relay.activeLow ? HIGH : LOW;
+    const uint8_t pin = relay.pin;
     digitalWrite(pin, offLevel);
     pinMode(pin, OUTPUT);
     digitalWrite(pin, offLevel);
   }
-  // Start gas and mains isolated. Do not auto-open gas during boot.
+  // Start the gas valve and GPIO17 light relay OFF. Do not auto-open gas during boot.
   actuators = ActuatorStates{};
   writeActuatorsToPins();
 }
@@ -207,6 +225,12 @@ bool connectWiFi() {
   const uint32_t now = millis();
   if (now - lastWiFiAttemptMs < WIFI_RETRY_MS) return false;
   lastWiFiAttemptMs = now;
+  const wl_status_t status = WiFi.status();
+  if (status == WL_CONNECT_FAILED) {
+    Serial.println("Wi-Fi connection failed; checking credentials and retrying.");
+  } else if (status == WL_NO_SSID_AVAIL) {
+    Serial.println("Wi-Fi connection failed: configured network is not available.");
+  }
   Serial.printf("Connecting to Wi-Fi: %s\n", WIFI_SSID);
   WiFi.disconnect();
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
@@ -214,19 +238,30 @@ bool connectWiFi() {
 }
 
 bool firebaseReady() {
-  if (firebase_app.ready()) return true;
+  if (firebase_app.ready()) {
+    if (!wasFirebaseReady) {
+      wasFirebaseReady = true;
+      Serial.println("Firebase authentication connected successfully.");
+    }
+    return true;
+  }
+  wasFirebaseReady = false;
   const uint32_t now = millis();
   if (WiFi.status() == WL_CONNECTED && now - lastFirebaseAttemptMs >= FIREBASE_RETRY_MS) {
     lastFirebaseAttemptMs = now;
-    Serial.println("Waiting for Firebase authentication...");
+    Serial.println("Firebase authentication is not ready; retrying.");
   }
   return false;
 }
 
 void loadSafetySettings() {
   const String json = database.get<String>(firebase_client, devicePath("safety"));
-  if (firebase_client.lastError().code() != 0 || json.length() == 0 || json == "null") {
+  if (firebase_client.lastError().code() != 0) {
     logFirebaseError("read safety settings");
+    return;
+  }
+  if (json.length() == 0 || json == "null") {
+    Serial.println("Safety settings fetch completed: no cloud settings; retaining compiled defaults.");
     return;
   }
 
@@ -247,6 +282,15 @@ void loadSafetySettings() {
   if (doc["mode"].is<const char *>()) {
     safety.emergency = safety.emergency || String(doc["mode"].as<const char *>()) == "EMERGENCY";
   }
+  Serial.printf(
+    "Safety settings fetched: gas warning=%d, gas danger=%d, smoke danger=%d, "
+    "temperature warning=%.1f C, temperature danger=%.1f C, auto-cut leak/fire/smoke=%s/%s/%s, emergency=%s\n",
+    safety.gasWarning, safety.gasDanger, safety.smokeDanger,
+    safety.temperatureWarning, safety.temperatureDanger,
+    safety.autoPowerCutOnLeak ? "ON" : "OFF",
+    safety.autoPowerCutOnFire ? "ON" : "OFF",
+    safety.autoPowerCutOnSmoke ? "ON" : "OFF",
+    safety.emergency ? "ON" : "OFF");
 }
 
 void applySafetyInterlocks() {
@@ -262,6 +306,13 @@ void applySafetyInterlocks() {
       writeActuatorsToPins();
       actuatorsPathNeedsRepublish = true;
       Serial.println("SAFETY INTERLOCK: stale sensor readings; gas valve closed.");
+    }
+    if (SENSOR_MQ6_ENABLED && currentGasAdc >= safety.gasWarning &&
+        currentGasAdc < safety.gasDanger && !actuators.fanOn) {
+      actuators.fanOn = true;
+      writeActuatorsToPins();
+      actuatorsPathNeedsRepublish = true;
+      Serial.println("AUTO ACTION completed: gas warning detected; exhaust fan turned ON.");
     }
     return;
   }
@@ -284,7 +335,14 @@ void applySafetyInterlocks() {
   if (changed) {
     writeActuatorsToPins();
     actuatorsPathNeedsRepublish = true;
-    Serial.println("SAFETY INTERLOCK: hazard detected; isolated gas and applied configured outputs.");
+    Serial.printf(
+      "SAFETY INTERLOCK completed: hazard gas=%s smoke=%s flame=%s temperature=%s emergency=%s; "
+      "valve=CLOSED, powerCut=%s, fan=ON, buzzer=ON, extinguisher=%s.\n",
+      gasDanger ? "YES" : "NO", smokeDanger ? "YES" : "NO",
+      flameDanger ? "YES" : "NO", temperatureDanger ? "YES" : "NO",
+      safety.emergency ? "YES" : "NO",
+      cutPower ? "OFF" : (actuators.powerOn ? "ON" : "UNCHANGED"),
+      flameDanger ? "ON" : (actuators.extinguisherOn ? "ON" : "UNCHANGED"));
   }
 }
 
@@ -317,27 +375,35 @@ void sampleSensors() {
       isfinite(temperature) ? String(temperature, 1).c_str() : "NaN",
       isfinite(humidity) ? String(humidity, 1).c_str() : "NaN");
   }
-  Serial.printf("Sensor sample: gas=%s, smoke=%s, flame=%s, temperature=%s, humidity=%s\n",
+  Serial.printf("Sensor sample completed: gas=%s, smoke=%s, flame=%s, temperature=%s, humidity=%s\n",
     SENSOR_MQ6_ENABLED ? String(currentGasAdc).c_str() : "disabled",
     SENSOR_MQ2_ENABLED ? String(currentSmokeAdc).c_str() : "disabled",
     SENSOR_FLAME_ENABLED ? (currentFlameDetected ? "DETECTED" : "clear") : "disabled",
-    telemetryHasValidDht ? String(currentTemperatureC, 1).c_str() : "disabled",
-    telemetryHasValidDht ? String(currentHumidity, 1).c_str() : "disabled");
+    telemetryHasValidDht ? String(currentTemperatureC, 1).c_str() : "unavailable",
+    telemetryHasValidDht ? String(currentHumidity, 1).c_str() : "unavailable");
 }
 
 uint64_t epochMilliseconds() {
   const time_t epochSeconds = time(nullptr);
   // Uptime milliseconds are not Unix timestamps; wait for NTP synchronization.
   if (epochSeconds < 1700000000) return 0;
+  if (!ntpSyncLogged) {
+    ntpSyncLogged = true;
+    Serial.println("NTP time synchronization completed.");
+  }
   return static_cast<uint64_t>(epochSeconds) * 1000ULL + (millis() % 1000);
 }
 
 bool publishSensorTelemetry() {
   const uint64_t timestamp = epochMilliseconds();
   if (timestamp == 0) {
-    Serial.println("Waiting for NTP time before publishing sensor timestamps.");
+    if (!waitingForNtpLogged) {
+      Serial.println("Telemetry publish waiting: NTP time is not synchronized.");
+      waitingForNtpLogged = true;
+    }
     return false;
   }
+  waitingForNtpLogged = false;
   JsonWriter writer;
   object_t sensors;
   bool hasReading = false;
@@ -393,7 +459,8 @@ bool publishSensorTelemetry() {
 
   const bool ok = database.set<object_t>(firebase_client, devicePath("sensors"), sensors);
   if (!ok) logFirebaseError("write sensors");
-  else Serial.println("Available sensor telemetry uploaded.");
+  else Serial.printf("Telemetry publish completed: /devices/%s/sensors (Unix ms timestamp=%llu).\n",
+    DEVICE_ID, static_cast<unsigned long long>(timestamp));
   return ok;
 }
 
@@ -409,7 +476,16 @@ void republishActualActuators() {
   if (timestamp > 0) writer.create(payload, "updatedAt", timestamp);
   const bool ok = database.update<object_t>(firebase_client, devicePath("actuators"), payload);
   if (!ok) logFirebaseError("sync actual actuator state");
-  else actuatorsPathNeedsRepublish = false;
+  else {
+    actuatorsPathNeedsRepublish = false;
+    Serial.printf(
+      "Actuator state publish completed: valve=%s powerCut=%s fan=%s buzzer=%s extinguisher=%s.\n",
+      actuators.valveOpen ? "OPEN" : "CLOSED",
+      actuators.powerOn ? "ON" : "OFF",
+      actuators.fanOn ? "ON" : "OFF",
+      actuators.buzzerOn ? "ON" : "OFF",
+      actuators.extinguisherOn ? "ON" : "OFF");
+  }
 }
 
 void applyCloudActuatorState(const JsonDocument &doc) {
@@ -420,10 +496,15 @@ void applyCloudActuatorState(const JsonDocument &doc) {
   const String extinguisher = doc["extinguisher"] | "";
 
   bool changed = false;
+  bool valveRejected = false;
   if (valve == "OPEN" && !actuators.valveOpen) {
     if (sensorsReadyForGasOpen()) actuators.valveOpen = true;
-    else actuatorsPathNeedsRepublish = true;
-    changed = true;
+    else {
+      valveRejected = true;
+      actuatorsPathNeedsRepublish = true;
+      Serial.println("Actuator command REJECTED: valve=OPEN blocked by warmup, stale/missing sensor, hazard, or emergency interlock.");
+    }
+    changed = actuators.valveOpen;
   }
   else if (valve == "CLOSED" && actuators.valveOpen) { actuators.valveOpen = false; changed = true; }
   if (power == "ON" && !actuators.powerOn) { actuators.powerOn = true; changed = true; }
@@ -438,9 +519,17 @@ void applyCloudActuatorState(const JsonDocument &doc) {
   if (changed) {
     applySafetyInterlocks();
     writeActuatorsToPins();
-    Serial.println("Actuator command applied from Realtime Database.");
+    Serial.println("Actuator output pin update completed.");
+    Serial.printf("Actuator command applied from /devices/%s/actuators: valve=%s powerCut=%s fan=%s buzzer=%s extinguisher=%s.\n",
+      DEVICE_ID, actuators.valveOpen ? "OPEN" : "CLOSED",
+      actuators.powerOn ? "ON" : "OFF", actuators.fanOn ? "ON" : "OFF",
+      actuators.buzzerOn ? "ON" : "OFF",
+      actuators.extinguisherOn ? "ON" : "OFF");
   }
-  if (actuatorsPathNeedsRepublish) republishActualActuators();
+  if (actuatorsPathNeedsRepublish) {
+    if (!valveRejected) Serial.println("Actuator state differs from requested state; publishing actual ESP32 outputs.");
+    republishActualActuators();
+  }
 }
 
 void pollActuatorsAndSafety() {
@@ -454,8 +543,16 @@ void pollActuatorsAndSafety() {
     if (deserializeJson(doc, actuatorJson)) {
       Serial.println("Could not parse actuator object from Realtime Database.");
     } else {
+      Serial.printf(
+        "Actuator instructions fetched from /devices/%s/actuators: valve=%s powerCut=%s fan=%s buzzer=%s extinguisher=%s.\n",
+        DEVICE_ID,
+        doc["valve"] | "(missing)", doc["powerCut"] | "(missing)",
+        doc["fan"] | "(missing)", doc["buzzer"] | "(missing)",
+        doc["extinguisher"] | "(missing)");
       applyCloudActuatorState(doc);
     }
+  } else {
+    Serial.println("Actuator fetch completed: no cloud state exists yet; current outputs are unchanged.");
   }
 }
 
@@ -466,14 +563,17 @@ void setup() {
   bootMs = millis();
 
   initializeSafeOutputs();
+  Serial.println("Safe relay outputs initialized: valve, powerCut, fan, buzzer, and extinguisher are OFF.");
   pinMode(PIN_FLAME_DIGITAL, INPUT_PULLUP);
   analogReadResolution(12);
   analogSetPinAttenuation(PIN_MQ6_GAS_ADC, ADC_11db);
   analogSetPinAttenuation(PIN_MQ2_SMOKE_ADC, ADC_11db);
   dht.begin();
+  Serial.println("Sensor drivers initialized.");
 
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
+  Serial.printf("Wi-Fi connection requested for SSID: %s\n", WIFI_SSID);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   configTime(0, 0, "pool.ntp.org", "time.google.com");
 
@@ -483,10 +583,11 @@ void setup() {
   ssl_client.setConnectionTimeout(10000);
   ssl_client.setHandshakeTimeout(15);
 
+  Serial.println("Firebase authentication initialization started.");
   initializeApp(firebase_client, firebase_app, getAuth(user_auth), 120000);
   firebase_app.getApp<RealtimeDatabase>(database);
   database.url(FIREBASE_DATABASE_URL);
-  Serial.println("SanketSeva ESP32 started. Valve and mains are held OFF until commanded.");
+  Serial.println("SanketSeva ESP32 setup completed. Valve and GPIO17 light relay are held OFF until commanded.");
 }
 
 void loop() {
